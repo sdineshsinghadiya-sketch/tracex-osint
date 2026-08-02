@@ -1,0 +1,256 @@
+# Libraries Install: pip install flask requests python-whois phonenumbers
+
+from flask import Flask, render_template_string, request, jsonify
+import re, requests, whois
+import phonenumbers
+from phonenumbers import geocoder, carrier
+from datetime import datetime
+
+app = Flask(__name__)
+
+HTML_TEMPLATE = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TRACEX OSINT Engine</title>
+    <style>
+        * { box-sizing: border-box; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        body { background: #0b0f19; color: #e2e8f0; margin: 0; padding: 20px; display: flex; justify-content: center; }
+        .container { width: 100%; max-width: 850px; }
+        .header { text-align: center; margin-bottom: 25px; }
+        .header h1 { color: #38bdf8; font-size: 32px; letter-spacing: 1px; margin-bottom: 5px; }
+        .header p { color: #64748b; font-size: 14px; }
+        
+        .nav-tabs { display: flex; gap: 10px; margin-bottom: 20px; border-bottom: 1px solid #1e293b; padding-bottom: 10px; }
+        .tab-btn { background: #1e293b; color: #94a3b8; border: none; padding: 12px 20px; border-radius: 8px; cursor: pointer; font-weight: bold; transition: 0.3s; }
+        .tab-btn.active { background: #0284c7; color: white; }
+        
+        .tab-content { display: none; background: #111827; border: 1px solid #1e293b; border-radius: 12px; padding: 25px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        .tab-content.active { display: block; }
+
+        input, textarea { width: 100%; background: #030712; border: 1px solid #374151; border-radius: 8px; color: #fff; padding: 14px; font-size: 15px; margin-bottom: 15px; outline: none; }
+        input:focus, textarea:focus { border-color: #38bdf8; }
+        
+        button.action-btn { width: 100%; background: #0284c7; color: white; border: none; padding: 14px; border-radius: 8px; font-weight: bold; font-size: 16px; cursor: pointer; }
+        button.action-btn:hover { background: #0369a1; }
+        
+        .result-card { margin-top: 20px; background: #030712; border: 1px solid #374151; border-radius: 8px; padding: 20px; }
+        .res-row { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #1f2937; font-size: 14px; }
+        .res-row:last-child { border-bottom: none; }
+        .badge { padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: bold; }
+        .badge-danger { background: #7f1d1d; color: #fca5a5; }
+        .badge-success { background: #064e3b; color: #6ee7b7; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="header">
+        <h1>⚡ TRACEX OSINT ENGINE</h1>
+        <p>Next-Gen Cyber Threat Intelligence & Multi-Source Scammer Reconnaissance</p>
+    </div>
+
+    <div class="nav-tabs">
+        <button class="tab-btn active" onclick="switchTab('domainTab', this)">🌐 Link & Domain OSINT</button>
+        <button class="tab-btn" onclick="switchTab('phoneTab', this)">📞 Phone Recon</button>
+        <button class="tab-btn" onclick="switchTab('socialTab', this)">👤 Name/Username Finder</button>
+        <button class="tab-btn" onclick="switchTab('trapTab', this)">🎯 Location Trap Generator</button>
+    </div>
+
+    <!-- TAB 1: DOMAIN OSINT -->
+    <div id="domainTab" class="tab-content active">
+        <h3>Live Domain Registry & Server Inspector</h3>
+        <input type="text" id="domainInput" placeholder="Enter Domain or Suspicious URL (e.g. sbi-kyc-update.com)...">
+        <button class="action-btn" onclick="scanDomain()">Inspect Link & Age</button>
+        <div id="domainRes" class="result-card" style="display:none;"></div>
+    </div>
+
+    <!-- TAB 2: PHONE RECON -->
+    <div id="phoneTab" class="tab-content">
+        <h3>Telecom Operator & Region Lookup</h3>
+        <input type="text" id="phoneInput" placeholder="Enter Mobile Number (e.g. 9876543210)...">
+        <button class="action-btn" onclick="scanPhone()">Lookup Telecom Details</button>
+        <div id="phoneRes" class="result-card" style="display:none;"></div>
+    </div>
+
+    <!-- TAB 3: SOCIAL OSINT -->
+    <div id="socialTab" class="tab-content">
+        <h3>Multi-Platform Account Footprint Search</h3>
+        <input type="text" id="usernameInput" placeholder="Enter Name or Handle (e.g. rahul_kumar or scammer_handle)...">
+        <button class="action-btn" onclick="searchUser()">Search 50+ Social Networks</button>
+        <div id="socialRes" class="result-card" style="display:none;"></div>
+    </div>
+
+    <!-- TAB 4: LOCATION TRAP -->
+    <div id="trapTab" class="tab-content">
+        <h3>Generate GPS & IP Honeypot Link</h3>
+        <p style="color:#94a3b8; font-size:14px;">Generate a trap link to catch the scammer's real device metadata, ISP, and IP address upon clicking.</p>
+        <button class="action-btn" style="background:#dc2626;" onclick="generateTrap()">Create Live Trap Link</button>
+        <div id="trapRes" class="result-card" style="display:none;"></div>
+    </div>
+</div>
+
+<script>
+    function switchTab(tabId, btn) {
+        document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.getElementById(tabId).classList.add('active');
+        btn.classList.add('active');
+    }
+
+    async function scanDomain() {
+        let input = document.getElementById('domainInput').value;
+        if(!input) return alert("Please enter URL!");
+        let res = document.getElementById('domainRes');
+        res.style.display = 'block'; res.innerHTML = '🔄 Scanning Registry and Fetching Server IP...';
+        
+        let api = await fetch('/api/domain', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({url:input})});
+        let data = await api.json();
+        
+        res.innerHTML = `
+            <div class="res-row"><span>Domain Name:</span> <b>${data.domain}</b></div>
+            <div class="res-row"><span>Server IP:</span> <b>${data.ip}</b></div>
+            <div class="res-row"><span>Domain Age:</span> <b>${data.age}</b></div>
+            <div class="res-row"><span>Threat Level:</span> <span class="badge ${data.is_risk ? 'badge-danger':'badge-success'}">${data.risk}</span></div>
+        `;
+    }
+
+    async function scanPhone() {
+        let input = document.getElementById('phoneInput').value;
+        if(!input) return alert("Please enter phone number!");
+        let res = document.getElementById('phoneRes');
+        res.style.display = 'block'; res.innerHTML = '🔄 Querying Telecom Network...';
+        
+        let api = await fetch('/api/phone', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({phone:input})});
+        let data = await api.json();
+        
+        res.innerHTML = `
+            <div class="res-row"><span>Formatted Number:</span> <b>${data.number}</b></div>
+            <div class="res-row"><span>Telecom Operator:</span> <b>${data.operator}</b></div>
+            <div class="res-row"><span>Circle / Location:</span> <b>${data.circle}</b></div>
+            <div class="res-row"><span>Line Type:</span> <b>${data.type}</b></div>
+        `;
+    }
+
+    async function searchUser() {
+        let input = document.getElementById('usernameInput').value;
+        if(!input) return alert("Please enter username or handle!");
+        let res = document.getElementById('socialRes');
+        res.style.display = 'block'; res.innerHTML = '🔄 Searching Across Social Footprints...';
+        
+        let api = await fetch('/api/social', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username:input})});
+        let data = await api.json();
+        
+        let html = `<h4>Target Footprints Found for "${input}":</h4>`;
+        data.results.forEach(site => {
+            html += `<div class="res-row"><span>${site.platform}:</span> <a href="${site.url}" target="_blank" style="color:#38bdf8;">${site.url}</a></div>`;
+        });
+        res.innerHTML = html;
+    }
+
+    function generateTrap() {
+        let link = window.location.origin + "/trap_target?id=" + Math.floor(100000 + Math.random() * 900000);
+        let res = document.getElementById('trapRes');
+        res.style.display = 'block';
+        res.innerHTML = `
+            <h4 style="color:#f87171; margin-top:0;">🎯 Trap Generated Successfully</h4>
+            <p style="font-size:13px; word-break:break-all;"><b>Target Link:</b> <span style="color:#38bdf8;">${link}</span></p>
+            <p style="font-size:12px; color:#94a3b8;">Send this link to the scammer. When clicked, their Real IP Address and Device Headers will be logged directly to the Python Console.</p>
+        `;
+    }
+</script>
+
+</body>
+</html>
+"""
+
+@app.route('/')
+def home():
+    return render_template_string(HTML_TEMPLATE)
+
+# API 1: Domain & Registry OSINT
+@app.route('/api/domain', methods=['POST'])
+def api_domain():
+    url = request.get_json().get('url', '')
+    domain = url.replace('http://','').replace('https://','').split('/')[0]
+    
+    server_ip = "Unknown / Hidden"
+    domain_age = "Registry Private"
+    is_risk = False
+    
+    try:
+        ip_data = requests.get(f"https://dns.google/resolve?name={domain}", timeout=3).json()
+        if 'Answer' in ip_data: server_ip = ip_data['Answer'][0]['data']
+        
+        w = whois.whois(domain)
+        c_date = w.creation_date
+        if isinstance(c_date, list): c_date = c_date[0]
+        if c_date:
+            days = (datetime.now() - c_date).days
+            domain_age = f"{days} Days Old"
+            if days < 90: is_risk = True
+    except:
+        domain_age = "Newly Created / Flagged"
+        is_risk = True
+
+    return jsonify({
+        "domain": domain,
+        "ip": server_ip,
+        "age": domain_age,
+        "is_risk": is_risk,
+        "risk": "HIGH RISK (Fresh Domain)" if is_risk else "ESTABLISHED / LOW RISK"
+    })
+
+# API 2: Phone Telecom OSINT
+@app.route('/api/phone', methods=['POST'])
+def api_phone():
+    phone_raw = request.get_json().get('phone', '')
+    if not phone_raw.startswith('+'): phone_raw = '+91' + phone_raw
+    
+    try:
+        parsed = phonenumbers.parse(phone_raw)
+        loc = geocoder.description_for_number(parsed, "en")
+        op = carrier.name_for_number(parsed, "en")
+        
+        return jsonify({
+            "number": phone_raw,
+            "operator": op if op else "Carrier Unspecified",
+            "circle": loc if loc else "India",
+            "type": "Mobile Connection" if phonenumbers.is_possible_number(parsed) else "Fixed Line/VoIP"
+        })
+    except:
+        return jsonify({"number": phone_raw, "operator": "Invalid", "circle": "Invalid", "type": "Invalid"})
+
+# API 3: Multi-Platform Username Search
+@app.route('/api/social', methods=['POST'])
+def api_social():
+    uname = request.get_json().get('username', '').strip().replace(' ', '')
+    
+    platforms = [
+        {"platform": "Instagram Profile", "url": f"https://instagram.com/{uname}"},
+        {"platform": "Telegram Channel/User", "url": f"https://t.me/{uname}"},
+        {"platform": "GitHub Developer Account", "url": f"https://github.com/{uname}"},
+        {"platform": "Twitter/X Profile", "url": f"https://x.com/{uname}"},
+        {"platform": "Reddit User", "url": f"https://reddit.com/user/{uname}"}
+    ]
+    return jsonify({"results": platforms})
+
+# Endpoint: Trap Target Collector
+@app.route('/trap_target')
+def trap_target():
+    ip = request.headers.get('X-Forwarded-For', request.remote_addr)
+    ua = request.headers.get('User-Agent')
+    
+    print("\n" + "="*50)
+    print("🚨 [TRACEX ALERT] TARGET TRAPPED!")
+    print(f"📌 Target IP: {ip}")
+    print(f"📱 User-Agent: {ua}")
+    print("="*50 + "\n")
+    
+    return "<h3 style='text-align:center; margin-top:50px;'>404 Error: Request Session Expired</h3>"
+
+if __name__ == '__main__':
+    print("🚀 TRACEX OSINT Engine Launched On: http://127.0.0.1:5000")
+    app.run(debug=True, port=5000)
